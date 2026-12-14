@@ -47,6 +47,7 @@ import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
+import { ExpectedApiPassiveRead } from './api-expected-passive-read'
 import { destroyKeepaliveAgents, htmlResponseError, httpStatusError, jsonAgentFor, withRetry } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
@@ -435,6 +436,7 @@ import {
 import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oauth-session-recovery'
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
+import { isPassiveReadUnavailable, PassiveReadUnavailable } from './passive-read-unavailable'
 import {
   bundledPayload,
   installIdForRoot,
@@ -15099,7 +15101,7 @@ async function dispatchRegistryApiRequest(
     const row = readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId)
 
     if (row && (await hermesCloud.machines.shouldDeferRoster(row))) {
-      throw new Error(`Passive read: Cloud machine "${registryConnectionId}" is not confirmed awake`)
+      throw new PassiveReadUnavailable(`Passive read: Cloud machine "${registryConnectionId}" is not confirmed awake`)
     }
   }
 
@@ -15308,22 +15310,18 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
 
     return await handleHermesApiRequest(request).finally(releaseProfileDeletion)
   } catch (error) {
-    // Electron logs "Error occurred in handler for 'hermes:api'" with a full
-    // stack for EVERY rejected invoke, and there is no opt-out on the handler.
-    // Session resolution is a deliberate probe ladder (`resolveStoredSession`:
-    // cache → active backend → each other profile) and the renderer already
-    // handles a miss by falling to the next rung — so an expected 404 is not an
-    // error condition. Left rejecting, it printed a multi-line stack per probe
-    // on every startup and session switch: pure noise that buries genuine
-    // handler failures.
-    //
-    // So that one case leaves as main's `not-found` envelope variant
-    // (withCloudSignInSentinel) and preload turns it back into a rejection with
-    // the identical `404: <body>` message. The renderer
-    // contract is unchanged; only Electron's logging is bypassed. Every other
-    // failure still rejects and still logs in full.
+    // Electron logs a full stack for every rejected `hermes:api` invoke, with
+    // no opt-out. Two outcomes are expected, not handler failures: a 404 in
+    // the session probe ladder (the renderer falls to the next rung), and a
+    // passive read with no warm backend (#103375, retried next reconcile tick).
+    // Both leave as main's IPC envelope, so Electron logs nothing; preload
+    // rethrows an Error with the identical message, so the renderer contract
+    // is unchanged. Every other failure still rejects and still logs in full.
     if (isNotFoundApiError(error)) {
       throw new ExpectedApiNotFound(String((error as any)?.message ?? error))
+    }
+    if (isPassiveReadUnavailable(error)) {
+      throw new ExpectedApiPassiveRead(String((error as any)?.message ?? error))
     }
 
     // Persist the failure (full stack) before the rejection crosses to the

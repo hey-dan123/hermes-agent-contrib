@@ -4,10 +4,12 @@ import {
   cloudSignInIpcSentinel,
   type HermesIpcResult,
   ipcNotFound,
-  ipcOk
+  ipcOk,
+  ipcPassiveRead
 } from '../../shared/src/cloud-signin-ipc'
 
 import { isExpectedApiNotFound } from './api-expected-404'
+import { isExpectedApiPassiveRead } from './api-expected-passive-read'
 
 /**
  * The two Hermes Cloud auth verdicts every cloud surface must agree on:
@@ -234,6 +236,14 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
 
       if (isExpectedApiNotFound(error)) {
         return ipcNotFound(error.message)
+      }
+
+      // A passive background read with no warm backend is expected (#103375):
+      // the renderer retries it next tick. Resolve it as main's own variant so
+      // Electron does not log a stack, while preload still hands the renderer
+      // an ordinary rejection with the identical message.
+      if (isExpectedApiPassiveRead(error)) {
+        return ipcPassiveRead(error.message)
       }
 
       throw error

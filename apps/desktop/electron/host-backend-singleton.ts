@@ -19,6 +19,8 @@
 //
 // Pure and dependency-injected so the decision tests without Electron.
 
+import { PassiveReadUnavailable } from './passive-read-unavailable'
+
 /** Everything the collapse decision needs about one profile's routing. */
 export interface HostBackendCollapseOptions {
   /** `HERMES_DESKTOP_ISOLATED_BACKEND=1`: this app wants its own backend. */
@@ -85,6 +87,6 @@ export function assertNoSecondLocalBackend(poolKey: string, opts: HostBackendCol
  */
 export function assertNotPassiveSpawn(passive: boolean, poolKey: string): void {
   if (passive) {
-    throw new Error(`Passive read: no warm backend for "${poolKey}"`)
+    throw new PassiveReadUnavailable(`Passive read: no warm backend for "${poolKey}"`)
   }
 }

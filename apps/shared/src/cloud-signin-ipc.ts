@@ -4,8 +4,9 @@
  * A main handler that can refuse (`withCloudSignInSentinel` in electron/cloud-auth-errors.ts)
  * RESOLVES with a main-owned envelope EVERY time: `ipcOk(value)` for its answer (remote JSON
  * included, untouched inside `value`), `cloudSignInIpcSentinel(...)` for a refusal, or
- * `ipcNotFound(...)` for an expected 404 (a rejected invoke keeps only its message and logs a
- * stack). Preload's `unwrapCloudSignInIpc` reads only the envelope's variant, never the shape of
+ * `ipcNotFound(...)` for an expected 404, or `ipcPassiveRead(...)` for an expected passive
+ * read with no warm backend (a rejected invoke keeps only its message and logs a stack). Preload's
+ * `unwrapCloudSignInIpc` reads only the envelope's variant, never the shape of
  * the data inside it, so a remote body, whatever keys it carries, stays data. A refusal becomes a
  * rejection whose value is the structured `CloudSignInIpcRejection` (a plain object survives
  * contextBridge; an Error's own fields do not), and the renderer types it (`cloudSignInRefusalOf`
@@ -25,6 +26,7 @@ export interface CloudSignInIpcFacts {
 export type HermesIpcResult<T> =
   | { facts: CloudSignInIpcFacts; hermesIpc: 'cloud-signin' }
   | { hermesIpc: 'not-found'; message: string }
+  | { hermesIpc: 'passive-read'; message: string }
   | { hermesIpc: 'ok'; value: T }
 
 export type CloudSignInIpcSentinel = { facts: CloudSignInIpcFacts; hermesIpc: 'cloud-signin' }
@@ -42,6 +44,11 @@ export function ipcOk<T>(value: T): HermesIpcResult<T> {
 
 export function ipcNotFound(message: string): HermesIpcResult<never> {
   return { hermesIpc: 'not-found', message }
+}
+
+/** An expected passive read with no warm backend: still a rejection, but never a logged stack. */
+export function ipcPassiveRead(message: string): HermesIpcResult<never> {
+  return { hermesIpc: 'passive-read', message }
 }
 
 export function cloudSignInIpcSentinel(facts: CloudSignInIpcFacts): CloudSignInIpcSentinel {
@@ -71,13 +78,13 @@ export function cloudSignInIpcFacts(value: unknown): CloudSignInIpcFacts | null 
   return { connectionId: facts.connectionId, detail: facts.detail, reason: facts.reason }
 }
 
-/** Preload's half: the envelope's answer, or its refusal / expected 404 as the rejection. */
+/** Preload's half: the envelope's answer, or its refusal / expected 404 / expected passive read as the rejection. */
 export function unwrapCloudSignInIpc<T>(result: HermesIpcResult<T>): T {
   if (result.hermesIpc === 'ok') {
     return result.value
   }
 
-  if (result.hermesIpc === 'not-found') {
+  if (result.hermesIpc === 'not-found' || result.hermesIpc === 'passive-read') {
     throw new Error(result.message)
   }
 
