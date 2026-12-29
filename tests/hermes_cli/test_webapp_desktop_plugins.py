@@ -163,6 +163,51 @@ def test_a_linked_entry_file_is_never_followed(webapp, hermes_root, entry):
     assert "sk-test" not in read.text
 
 
+def test_an_edited_plugin_entry_gets_a_new_stamp_under_the_path_the_loader_watches(webapp, hermes_root):
+    # The browser has no file watcher: it polls these stamps to hot-reload an edited plugin.js.
+    _install(hermes_root, "notes", "export default { id: 'notes' }")
+    (hermes_root / "desktop-plugins" / "half-copied").mkdir()
+    root = webapp.get("/api/desktop-plugins/root").json()["root"]
+    folders = webapp.get("/api/desktop-plugins/list", params={"path": root}).json()["entries"]
+    notes = next(e["path"] for e in folders if e["name"] == "notes")
+    (entry,) = [e["path"] for e in webapp.get("/api/desktop-plugins/list", params={"path": notes}).json()["entries"]]
+
+    before = webapp.get("/api/desktop-plugins/stamps").json()["stamps"]
+    assert list(before) == [entry]
+
+    folder = hermes_root / "desktop-plugins" / "notes"
+    (folder / "plugin.js").write_text("export default { id: 'notes', v: 2 }", encoding="utf-8")
+    after = webapp.get("/api/desktop-plugins/stamps").json()["stamps"]
+    assert after[entry] != before[entry]
+
+    (folder / "plugin.js").unlink()
+    assert webapp.get("/api/desktop-plugins/stamps").json()["stamps"] == {}
+
+
+def test_plugin_stamps_follow_a_linked_folder_and_skip_a_linked_entry(webapp, hermes_root, tmp_path):
+    # A stamp is only emitted for an entry _read would serve: linked folders are followed, linked
+    # files inside them are not, or an edit would hot-reload into a 404.
+    checkout = tmp_path / "src" / "foo"
+    checkout.mkdir(parents=True)
+    (checkout / "plugin.js").write_text("export default { id: 'foo' }", encoding="utf-8")
+    (hermes_root / ".env").write_text("OPENAI_API_KEY=sk-test", encoding="utf-8")
+    plugins = hermes_root / "desktop-plugins"
+    plugins.mkdir()
+    try:
+        (plugins / "foo").symlink_to(checkout, target_is_directory=True)
+        evil = plugins / "evil"
+        evil.mkdir()
+        (evil / "plugin.js").symlink_to(hermes_root / ".env")
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+
+    webapp.get("/api/desktop-plugins/root")
+    stamps = webapp.get("/api/desktop-plugins/stamps").json()["stamps"]
+    root = plugins.resolve()
+    assert str(root / "foo" / "plugin.js") in stamps
+    assert str(root / "evil" / "plugin.js") not in stamps
+
+
 def _swap_folder_for_link(folder, hermes_root):
     secrets = hermes_root / "pairing"
     secrets.mkdir()

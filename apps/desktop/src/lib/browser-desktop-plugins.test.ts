@@ -108,8 +108,13 @@ describe('browser-hosted Desktop plugins', () => {
     })
   })
 
-  it('intercepts plugin-folder watches without calling previews while delegating workspace files', async () => {
-    const api = vi.fn(async () => ({ root: '/srv/.hermes/desktop-plugins' }))
+  it('polls plugin-folder stamps without calling previews while delegating workspace files', async () => {
+    const pluginFile = '/srv/.hermes/desktop-plugins/notes/plugin.js'
+    const api = vi.fn(async (request: { path: string }) =>
+      request.path === '/api/desktop-plugins/root'
+        ? { root: '/srv/.hermes/desktop-plugins' }
+        : { stamps: { [pluginFile]: '1:10' } }
+    )
     const files = { readDir: vi.fn(), readFileText: vi.fn() }
     const previews = {
       onPreviewFileChanged: vi.fn(() => () => undefined),
@@ -119,13 +124,13 @@ describe('browser-hosted Desktop plugins', () => {
     const bridge = createBrowserDesktopPluginsBridge({ api: api as never, files: files as never, previews })
 
     await bridge.desktopPluginsRoot?.()
-    const pluginWatch = await bridge.watchPreviewFile?.('/srv/.hermes/desktop-plugins/notes/plugin.js')
+    const pluginWatch = await bridge.watchPreviewFile?.(pluginFile)
     expect(pluginWatch).toEqual({
-      id: 'desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js',
-      path: '/srv/.hermes/desktop-plugins/notes/plugin.js'
+      id: `desktop-plugin:${pluginFile}`,
+      path: pluginFile
     })
     expect(previews.watchPreviewFile).not.toHaveBeenCalled()
-    await expect(bridge.stopPreviewFileWatch?.('desktop-plugin:/srv/.hermes/desktop-plugins/notes/plugin.js')).resolves.toBe(true)
+    await expect(bridge.stopPreviewFileWatch?.(`desktop-plugin:${pluginFile}`)).resolves.toBe(true)
     expect(previews.stopPreviewFileWatch).not.toHaveBeenCalled()
 
     await expect(bridge.watchPreviewFile?.('file:///srv/workspace/report.html')).resolves.toEqual({

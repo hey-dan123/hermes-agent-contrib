@@ -1,6 +1,6 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
-import type { HermesApiRequest, HermesReadFileTextResult } from '@/global'
+import type { HermesApiRequest, HermesPreviewFileChanged, HermesReadFileTextResult } from '@/global'
 import { createBrowserPluginWsUrl } from '@/lib/browser-plugin-ws'
 
 type DesktopPreviewWatchBridge = Pick<
@@ -28,6 +28,10 @@ interface BrowserDesktopPluginsOptions {
   /** The page's /api/fs/stat preview watcher, kept for every path outside the plugins folder. */
   previews?: DesktopPreviewWatchBridge
 }
+
+/** How often a visible tab asks for the plugin stamps while it watches a `plugin.js`. Native
+ *  Desktop reloads on the fs event; a second here keeps the agent's edit-and-look loop tight. */
+export const PLUGIN_WATCH_POLL_MS = 1_000
 
 /** The runtime loader's disk door, answered by the server that serves this page: its app-level
  *  desktop-plugins folder (hermes_cli/web_routers/desktop_plugins.py). /api/fs is the wrong
@@ -69,6 +73,54 @@ export function createBrowserDesktopPluginsBridge({
       path: '/api/desktop-plugins/reconcile'
     })
 
+  // A browser has no file watcher, so plugin.js watches poll one listing of every entry's stamp.
+  // Concurrent asks (the loader binds a watch per plugin at once) share the request in flight.
+  const watches = new Map<string, { path: string; stamp: string; url: string }>()
+  const listeners = new Set<(payload: HermesPreviewFileChanged) => void>()
+  let pending: null | Promise<Record<string, string>> = null
+  let timer: null | number = null
+
+  const stamps = () =>
+    (pending ??= api<{ stamps: Record<string, string> }>({ path: '/api/desktop-plugins/stamps' })
+      .then(answer => answer.stamps)
+      .finally(() => {
+        pending = null
+      }))
+
+  const poll = async () => {
+    if (document.visibilityState !== 'visible') {
+      return
+    }
+
+    let current: Record<string, string>
+
+    try {
+      current = await stamps()
+    } catch {
+      return // A dropped request is not a change; the next tick asks again.
+    }
+
+    for (const [id, watch] of watches) {
+      const stamp = current[watch.path] ?? ''
+
+      if (stamp !== watch.stamp) {
+        watch.stamp = stamp
+        listeners.forEach(listener => listener({ id, path: watch.path, url: watch.url }))
+      }
+    }
+  }
+
+  const unwatch = (id: string) => {
+    if (!watches.delete(id)) {
+      return
+    }
+
+    if (watches.size === 0 && timer !== null) {
+      window.clearInterval(timer)
+      timer = null
+    }
+  }
+
   return {
     adoptDesktopHalf: async ({ name, profile }) => {
       const { published } = await api<{ published: string[] }>({
@@ -87,13 +139,44 @@ export function createBrowserDesktopPluginsBridge({
     getPluginWsUrl: createBrowserPluginWsUrl({ api }),
     ...(previews
       ? {
-          onPreviewFileChanged: previews.onPreviewFileChanged,
-          stopPreviewFileWatch: id =>
-            id.startsWith('desktop-plugin:') ? Promise.resolve(true) : previews.stopPreviewFileWatch(id),
-          watchPreviewFile: (url, options) =>
-            isPluginWatchTarget(url)
-              ? Promise.resolve({ id: `desktop-plugin:${url}`, path: url })
-              : previews.watchPreviewFile(url, options)
+          onPreviewFileChanged: callback => {
+            listeners.add(callback)
+            const offPreviews = previews.onPreviewFileChanged(callback)
+
+            return () => {
+              listeners.delete(callback)
+              offPreviews()
+            }
+          },
+          stopPreviewFileWatch: async id => {
+            if (!id.startsWith('desktop-plugin:')) {
+              return previews.stopPreviewFileWatch(id)
+            }
+
+            unwatch(id)
+
+            return true
+          },
+          watchPreviewFile: async (url, options) => {
+            if (!isPluginWatchTarget(url)) {
+              return previews.watchPreviewFile(url, options)
+            }
+
+            const native = /^file:/i.test(url) ? fileUrlToNativePath(url) : url
+            const path = native ?? url
+            const stamp = (await stamps())[path]
+
+            // Electron's answer for a file gone at call time: structured, not a rejection.
+            if (stamp === undefined) {
+              return { error: 'ENOENT', message: 'File does not exist.', ok: false, path: url }
+            }
+
+            const id = `desktop-plugin:${url}`
+            watches.set(id, { path, stamp, url })
+            timer ??= window.setInterval(() => void poll(), PLUGIN_WATCH_POLL_MS)
+
+            return { id, path: url }
+          }
         }
       : {}),
     readDir: path => (inside(path) ? get('list', path) : files.readDir(path)),

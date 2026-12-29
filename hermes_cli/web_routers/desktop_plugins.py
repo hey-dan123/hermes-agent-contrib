@@ -105,6 +105,32 @@ def _read(raw: str) -> dict:
     return {"byteSize": st.st_size, "path": str(target), "text": text, "truncated": False}
 
 
+def _stamps() -> dict:
+    """One change stamp per plugin folder's ``plugin.js``, keyed by the path :func:`_list` hands
+    the loader. The browser has no file watcher, so it polls this listing to hot-reload an edited
+    entry the way Electron's ``watchPreviewFile`` notices a save. The size joins the mtime so a
+    same-tick rewrite still changes the stamp.
+
+    Mirrors :func:`_read`: a linked plugin folder is followed, a linked entry file inside it is
+    not, and a sensitive path is refused. A stamp for a file ``_read`` refuses would hot-reload
+    into a 404 instead of the saved edit."""
+    from hermes_cli.web_routers.files import _is_sensitive_path
+
+    root = desktop_plugins_root()
+    stamps: dict[str, str] = {}
+    for folder in root.iterdir():
+        entry = folder / "plugin.js"
+        try:
+            target = folder.resolve(strict=True) / entry.name
+            info = os.lstat(target)
+        except OSError:
+            continue
+        if _is_sensitive_path(target) or not stat.S_ISREG(info.st_mode):
+            continue
+        stamps[str(entry)] = f"{info.st_mtime_ns}:{info.st_size}"
+    return {"stamps": stamps}
+
+
 def _root_reconciled() -> str:
     """The root, after copying unified packages' desktop halves into it: what Electron's
     ``desktopPluginsRoot`` does before every scan. On a host native Desktop only reaches over SSH,
@@ -149,6 +175,11 @@ async def adopt_desktop_plugin_half(body: AdoptDesktopHalf) -> dict:
 @router.get("/api/desktop-plugins/list")
 async def list_desktop_plugins(path: str) -> dict:
     return await asyncio.to_thread(_list, path)
+
+
+@router.get("/api/desktop-plugins/stamps")
+async def desktop_plugin_stamps() -> dict:
+    return await asyncio.to_thread(_stamps)
 
 
 @router.get("/api/desktop-plugins/read")
