@@ -112,10 +112,12 @@ _EXCLUDED_DIRS = {
 # a deeper directory of the same name (such as a skill's models/) is user data.
 _EXCLUDED_ROOT_DIRS = LOCAL_RUNTIME_ROOT_DIRS | (PM_RUNTIME_ROOT_DIRS - {"cache"})
 
-# Browser Use CLI profile dir (browser.backend: browser-use): Chromium user-data with Login Data / Cookies;
-# the secret caches and Photon sidecar token. Root-scoped like models/ — a skill's own browser_profiles/ is
-# user data. Backup-only: do not fold into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
-_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", *SECRET_CACHE_FILES})
+# Live Chromium user-data dirs at a profile root, holding Login Data / Cookies: ``chrome-debug/`` from
+# ``hermes browser connect`` (browser_connect.chrome_debug_data_dir) and ``browser_profiles/`` from the
+# Browser Use CLI backend (browser.backend: browser-use); plus the secret caches and Photon sidecar token.
+# Root-scoped like models/ — a skill's own same-named dir is user data. Backup-only: do not fold into
+# LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
+_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", "chrome-debug", *SECRET_CACHE_FILES})
 
 # Preserve delivered media, citation evidence and tool results referenced by state.db, not rebuildable cache data.
 _KEPT_CACHE_SUBDIRS = {
